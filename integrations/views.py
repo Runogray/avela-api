@@ -81,10 +81,10 @@ def payment_webhook(request):
         return response.Response({"status": "ok"})
     # Not a gift — maybe a wallet top-up.
     from wallet.models import TopUp
-    from wallet.services import confirm_topup
+    from wallet.services import settle_topup
     topup = TopUp.objects.filter(gateway_reference=reference).first()
-    if topup and payment_gateway.verify(reference):
-        confirm_topup(topup)
+    if topup:
+        settle_topup(topup)  # checks the amount with Paystack itself
     # Always 200 for references we don't know, so Paystack stops retrying.
     return response.Response({"status": "ok"})
 

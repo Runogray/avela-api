@@ -4,8 +4,9 @@ from rest_framework.permissions import IsAuthenticated
 from accounts.models import BankAccount
 from django.core.cache import cache
 
-from integrations.gateways import payment_gateway
+from integrations.gateways import card_payments_enabled, payment_gateway, return_base
 from .models import TopUp, Wallet, WithdrawalRequest, WithdrawalError
+from .services import TopUpUnavailable, settle_topup, start_topup
 from .serializers import (BankAccountSerializer, LedgerEntrySerializer,
                           WithdrawalRequestSerializer)
 from .fees import quote_withdrawal
@@ -100,25 +101,71 @@ class WalletViewSet(viewsets.ViewSet):
         acct = getattr(request.user, "bank_account", None)
         return response.Response(BankAccountSerializer(acct).data if acct else None)
 
-    @decorators.action(detail=False, methods=["post"], url_path="top-up")
-    def top_up(self, request):
-        """Start a wallet top-up via the gateway (Paystack). Returns the
-        checkout URL + reference; the gateway webhook credits the wallet."""
-        amount = int(request.data.get("amount_kobo", 0))
+    @decorators.action(detail=False, methods=["get"], url_path="top-up-fee")
+    def top_up_fee(self, request):
+        """What a top-up costs: the amount plus Paystack's fee on top."""
+        from giving.services import card_fee_kobo
+        try:
+            amount = int(request.query_params.get("amount_kobo", 0))
+        except (TypeError, ValueError):
+            amount = 0
         if amount < 100:
             return response.Response({"detail": "Enter an amount."},
                                      status=status.HTTP_400_BAD_REQUEST)
-        wallet, _ = Wallet.objects.get_or_create(host=request.user)
-        init = payment_gateway.init_transaction(
-            amount_kobo=amount, email=request.user.email,
-            metadata={"kind": "topup", "user_id": str(request.user.id)})
-        topup = TopUp.objects.create(
-            wallet=wallet, amount_kobo=amount,
-            gateway_reference=init["reference"])
+        fee = card_fee_kobo(amount)
+        return response.Response({"amount_kobo": amount, "fee_kobo": fee,
+                                  "total_kobo": amount + fee})
+
+    @decorators.action(detail=False, methods=["post"], url_path="top-up")
+    def top_up(self, request):
+        """Start a wallet top-up on Paystack. Returns the checkout page; Paystack
+        brings the host back to /wallet/top-up?reference=..., which settles it
+        (as does the webhook)."""
+        try:
+            amount = int(request.data.get("amount_kobo", 0))
+        except (TypeError, ValueError):
+            amount = 0
+        if not 50_000 <= amount <= 200_000_000:  # ₦500 to ₦2,000,000
+            return response.Response({"detail": "Top up between ₦500 and ₦2,000,000."},
+                                     status=status.HTTP_400_BAD_REQUEST)
+        if not card_payments_enabled():
+            return response.Response({"detail": "Top-ups aren’t available yet.",
+                                      "code": "no_card_payments"},
+                                     status=status.HTTP_409_CONFLICT)
+        base = return_base(request.data.get("return_origin"))
+        try:
+            topup = start_topup(request.user, amount, f"{base}/wallet/top-up")
+        except TopUpUnavailable:
+            return response.Response({"detail": "We couldn’t reach Paystack. Please try again.",
+                                      "code": "gateway_unavailable"},
+                                     status=status.HTTP_502_BAD_GATEWAY)
         return response.Response(
-            {"reference": init["reference"], "checkout_url": init["checkout_url"],
-             "topup_id": str(topup.id)},
+            {"reference": topup.gateway_reference, "checkout_url": topup.checkout_url,
+             "topup_id": str(topup.id), "amount_kobo": topup.amount_kobo,
+             "fee_kobo": topup.fee_kobo},
             status=status.HTTP_201_CREATED)
+
+    @decorators.action(detail=False, methods=["get"],
+                       url_path=r"top-up/(?P<reference>[A-Za-z0-9_\-]+)")
+    def top_up_status(self, request, reference=None):
+        """Where a top-up stands, checking with Paystack if it's still open.
+        Only the host's own top-ups."""
+        topup = TopUp.objects.filter(gateway_reference=reference,
+                                     wallet__host=request.user).first()
+        if not topup:
+            return response.Response({"detail": "Not found."}, status=status.HTTP_404_NOT_FOUND)
+        topup = settle_topup(topup)
+        wallet = topup.wallet
+        wallet.refresh_from_db()
+        return response.Response({
+            "reference": topup.gateway_reference,
+            "status": topup.status,
+            "amount_kobo": topup.amount_kobo,
+            "fee_kobo": topup.fee_kobo,
+            "paid_at": topup.paid_at,
+            "created_at": topup.created_at,
+            "balance_kobo": wallet.available_kobo,
+        })
 
     @decorators.action(detail=False, methods=["post"], url_path="set-pin")
     def set_pin(self, request):

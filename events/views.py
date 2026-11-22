@@ -131,14 +131,9 @@ class EventViewSet(viewsets.ReadOnlyModelViewSet):
             goal = ContributionGoal.objects.filter(id=data["goal_id"], event=event).first()
         if data.get("wishlist_item_id"):
             item = WishlistItem.objects.filter(id=data["wishlist_item_id"], event=event).first()
-        from accounts.emails import SITE_URL
-        from django.conf import settings
-        # Paystack sends the guest back to the site they paid from, if it's one
-        # we already trust (the frontends allowed to call the API); never an
-        # arbitrary address someone passes in.
-        origin = (request.data.get("return_origin") or "").rstrip("/")
-        trusted = {o.rstrip("/") for o in settings.CORS_ALLOWED_ORIGINS} | {SITE_URL}
-        base = origin if origin in trusted else SITE_URL
+        from integrations.gateways import return_base
+        # Paystack sends the guest back to the site they paid from.
+        base = return_base(request.data.get("return_origin"))
         try:
             result = create_card_gift(
                 event=event, amount_kobo=data["amount_kobo"], goal=goal, wishlist_item=item,

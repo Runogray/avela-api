@@ -131,7 +131,9 @@ class TopUp(models.Model):
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     wallet = models.ForeignKey(Wallet, on_delete=models.CASCADE, related_name="topups")
-    amount_kobo = models.BigIntegerField()
+    amount_kobo = models.BigIntegerField()  # what lands in the wallet
+    # Paid on top to cover Paystack's charge, so the wallet gets the whole amount.
+    fee_kobo = models.BigIntegerField(default=0)
     gateway_reference = models.CharField(max_length=120, blank=True, db_index=True)
     status = models.CharField(max_length=10, choices=Status.choices,
                               default=Status.INITIATED)

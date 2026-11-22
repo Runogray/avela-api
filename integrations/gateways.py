@@ -191,6 +191,20 @@ class StubIdentityVerifier(IdentityVerifier):
         return len(nin) == 11 and nin.isdigit()
 
 
+def return_base(origin: str) -> str:
+    """The site Paystack should send the payer back to: the frontend they paid
+    from if it's one we already trust (allowed to call the API), else the live
+    site. Never an arbitrary address someone passes in."""
+    from accounts.emails import SITE_URL
+    origin = (origin or "").rstrip("/")
+    trusted = {o.rstrip("/") for o in settings.CORS_ALLOWED_ORIGINS} | {SITE_URL}
+    return origin if origin in trusted else SITE_URL
+
+
+# Local channels only: international cards cost 3.9% instead of 1.5%.
+LOCAL_CHANNELS = ["card", "bank", "ussd", "bank_transfer"]
+
+
 def card_payments_enabled() -> bool:
     """Guests may pay by card only with a live gateway, or locally while DEBUG
     (the stub). Production without a key never offers it."""
